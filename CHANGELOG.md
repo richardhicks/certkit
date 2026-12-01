@@ -4,6 +4,49 @@ All notable changes to `New-CertKitAppProxyIdentity.ps1` and its companion scrip
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [2.0] - December 1, 2026
+
+### Breaking Changes
+
+- Certificate authentication is now the default. Running the script without `-UseClientSecret` or `-ManagedIdentityId` creates a certificate, and must be done in an elevated session on the server running the CertKit agent. Add `-UseClientSecret` to scripts and procedures that relied on client secret authentication by default.
+- The maximum value of `-SecretExpirationMonths` is now 12, down from 24. A client secret, the weaker credential, can no longer outlive the one-year maximum lifetime of a certificate.
+
+### Added
+
+- Certificate authentication. The script creates a self-signed certificate in `Cert:\LocalMachine\My` with the subject `CN=CertKit App Proxy Agent` and no subject alternative names. The certificate uses an RSA 2048 key, a SHA256 signature, and the Digital Signature key usage. It's uploaded to the app registration with the name `CertKit Agent - <computer name>`, so certificates from different agent servers can be told apart.
+- The private key is non-exportable and is created in the TPM (Microsoft Platform Crypto Provider) when available, otherwise by the Microsoft Software Key Storage Provider, with a warning that includes the reason.
+- The `-RequireTpm` switch, which stops with an error instead of falling back to the software key storage provider. The certificate is created before anything is changed in Entra, so this failure leaves the tenant untouched.
+- The `-CertificateValidityDays` parameter, which accepts 30, 90, 180, or 365 days. The default is 365.
+- The `-CustomEku` parameter, which uses an EKU under the organization's IANA private enterprise number instead of Client Authentication. The OID must be in the form `1.3.6.1.4.1.<PEN>.<arc>[.<arc>...]`, with a non-zero PEN, at least one arc after the PEN, and no leading zeros, or the script stops with an error.
+- The `-RemoveExistingCertificates` switch, which removes the older certificates the current server uploaded to the app registration, and deletes them and their private keys from the local computer's store, after the new certificate is uploaded. Certificates uploaded by other servers aren't removed.
+- The `-UseClientSecret` switch, which selects client secret authentication.
+- Expired certificates and client secrets are now always removed from the app registration, and expired CertKit certificates are deleted from the local computer's store, along with their private keys.
+- If a new certificate isn't uploaded, because of an error or a declined `-Confirm` prompt, it's deleted from the local computer's store.
+- `CertificateThumbprint`, `CertificateSubject`, `CertificateEku`, `CertificateExpires`, `KeyStorageProvider`, `OldCertificatesRemoved`, `ExpiredCertificatesRemoved`, and `LocalCertificatesRemoved` properties in the output for certificate authentication.
+- An `ExpiredSecretsRemoved` property in the output for certificate and client secret authentication.
+- With certificate authentication, a warning when the app registration still has valid client secrets, and a message reporting how many valid certificates were uploaded by other servers or sources.
+
+### Changed
+
+- The script now has three parameter sets: `Certificate` (default), `ClientSecret`, and `ManagedIdentity`. `-DisplayName` applies to certificate and client secret authentication.
+- When adding a certificate, the script sends the app registration's complete certificate list back to Entra, with each existing certificate unchanged, because Entra replaces the list rather than adding to it. If an existing certificate can't be read, the script stops without changing any certificates.
+
+### Fixed
+
+- `-WhatIf` with `-RemoveExistingSecrets` now lists the client secrets that would be removed. Previously, the removals weren't shown, because no new secret is created during a `-WhatIf` run, and the script warned that older secrets remained instead.
+
+### Remove-CertKitAppProxyIdentity.ps1 1.3
+
+#### Added
+
+- The `-RemoveLocalCertificates` switch, which deletes the app registration's certificates and their private keys from the local computer's store after the app registration is deleted. Only self-signed `CN=CertKit App Proxy Agent` certificates whose thumbprints match a certificate on the app registration are deleted. The switch requires an elevated session on Windows, which is checked before signing in.
+- A `LocalCertificatesRemoved` property in the output.
+
+#### Changed
+
+- The default parameter set is renamed from `ClientSecret` to `AppRegistration`, because it now covers both certificate and client secret authentication. Existing commands are unaffected.
+- The help text now describes certificate authentication. Deleting the app registration already removed its certificates in Entra.
+
 ## [1.4] - November 23, 2026
 
 ### Added

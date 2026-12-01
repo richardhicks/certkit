@@ -6,10 +6,11 @@
 .DESCRIPTION
     This script removes what New-CertKitAppProxyIdentity.ps1 configures, returning the tenant to a clean state for testing or decommissioning.
 
-    Client secret authentication (default):
+    Certificate and client secret authentication (default):
     - Removes the custom role assignment, whether it was made through Privileged Identity Management (PIM) or directly.
-    - Deletes the CertKit app registration, which also removes its service principal, the Application.Read.All permission grant, and all client secrets.
+    - Deletes the CertKit app registration, which also removes its service principal, the Application.Read.All permission grant, and all certificates and client secrets.
     - Permanently deletes the app registration from the Entra ID recycle bin, unless -KeepDeletedApp is specified.
+    - With -RemoveLocalCertificates, deletes the app registration's certificates and their private keys from the local computer's store. Run the script elevated on the CertKit agent server to use this switch.
 
     Managed identity authentication (-ManagedIdentityId):
     - Removes the custom role assignment, whether it was made through PIM or directly.
@@ -17,7 +18,7 @@
     - Doesn't delete the managed identity, which is an Azure resource. Delete it in the Azure portal if it's no longer needed.
 
     Both methods:
-    - Deletes the custom Entra role, unless -KeepRole is specified or the role is still assigned to another identity, such as when client secret and managed identity deployments share the role.
+    - Deletes the custom Entra role, unless -KeepRole is specified or the role is still assigned to another identity, such as when app registration and managed identity deployments share the role.
 
     The script is safe to run more than once. Objects that no longer exist are skipped. If more than one app registration or custom role matches the specified names, the script stops without making changes.
 
@@ -27,7 +28,7 @@
     The tenant ID (GUID) or a verified domain name of the Microsoft Entra tenant to clean up. Optional. If omitted, the script uses the tenant of the account you sign in with.
 
 .PARAMETER DisplayName
-    The display name of the CertKit app registration to remove. Client secret authentication only. The default is 'CertKit App Proxy Deployment'.
+    The display name of the CertKit app registration to remove. Certificate and client secret authentication only. The default is 'CertKit App Proxy Deployment'.
 
 .PARAMETER ManagedIdentityId
     The object (principal) ID or client ID of the managed identity to remove CertKit's permissions from. Selects managed identity authentication. The managed identity itself isn't deleted.
@@ -36,7 +37,10 @@
     The display name of the custom Entra role to remove. The default is 'App Proxy Certificate Manager'.
 
 .PARAMETER KeepDeletedApp
-    Client secret authentication only. Leaves the deleted app registration in the Entra ID recycle bin, where it can be restored for 30 days. By default, the app registration is permanently deleted.
+    Certificate and client secret authentication only. Leaves the deleted app registration in the Entra ID recycle bin, where it can be restored for 30 days. By default, the app registration is permanently deleted.
+
+.PARAMETER RemoveLocalCertificates
+    Certificate authentication only. After the app registration is deleted, deletes its certificates and their private keys from the local computer's personal store (Cert:\LocalMachine\My). Only self-signed 'CN=CertKit App Proxy Agent' certificates whose thumbprints match a certificate on the app registration are deleted. Requires an elevated session, so run the script on the CertKit agent server. Run it on each agent server that used the app registration. By default, local certificates aren't changed.
 
 .PARAMETER KeepRole
     Keeps the custom Entra role. By default, the role is deleted unless it's still assigned to another identity.
@@ -59,7 +63,12 @@
 .EXAMPLE
     .\Remove-CertKitAppProxyIdentity.ps1 -KeepRole
 
-    Removes the client secret identity but keeps the custom role, for example after moving CertKit to a managed identity that uses the same role.
+    Removes the app registration but keeps the custom role, for example after moving CertKit to a managed identity that uses the same role.
+
+.EXAMPLE
+    .\Remove-CertKitAppProxyIdentity.ps1 -RemoveLocalCertificates
+
+    Run elevated on the CertKit agent server. Removes the CertKit identity, custom role, and role assignments, and deletes the app registration's certificates and private keys from the local computer's store.
 
 .EXAMPLE
     .\Remove-CertKitAppProxyIdentity.ps1 -ManagedIdentityId e7ceec4e-6431-429a-8a17-c6127b14d3ef
@@ -79,9 +88,9 @@
     https://directaccess.richardhicks.com/
 
 .NOTES
-    Version:        1.2
+    Version:        1.3
     Creation Date:  November 14, 2026
-    Last Updated:   November 23, 2026
+    Last Updated:   December 1, 2026
     Author:         Richard Hicks
     Organization:   Richard M. Hicks Consulting, Inc.
     Contact:        rich@richardhicks.com
@@ -90,25 +99,28 @@
     Requirements:
     - The Microsoft.Graph.Authentication PowerShell module.
     - An account with at least the Privileged Role Administrator role.
+    - For -RemoveLocalCertificates, an elevated session on the Windows server running the CertKit agent.
 
 #>
 
 #Requires -Version 5.1
 #Requires -Modules @{ ModuleName = 'Microsoft.Graph.Authentication'; ModuleVersion = '2.0.0' }
 
-[CmdletBinding(SupportsShouldProcess, ConfirmImpact = 'High', DefaultParameterSetName = 'ClientSecret')]
+[CmdletBinding(SupportsShouldProcess, ConfirmImpact = 'High', DefaultParameterSetName = 'AppRegistration')]
 
 Param (
 
     [string]$TenantId,
-    [Parameter(ParameterSetName = 'ClientSecret')]
+    [Parameter(ParameterSetName = 'AppRegistration')]
     [string]$DisplayName = 'CertKit App Proxy Deployment',
     [Parameter(Mandatory, ParameterSetName = 'ManagedIdentity')]
     [ValidatePattern('^[0-9a-fA-F]{8}-([0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}$')]
     [string]$ManagedIdentityId,
     [string]$RoleName = 'App Proxy Certificate Manager',
-    [Parameter(ParameterSetName = 'ClientSecret')]
+    [Parameter(ParameterSetName = 'AppRegistration')]
     [switch]$KeepDeletedApp,
+    [Parameter(ParameterSetName = 'AppRegistration')]
+    [switch]$RemoveLocalCertificates,
     [switch]$KeepRole
 
 )
@@ -137,15 +149,37 @@ Try {
     # Track what was removed
     $Result = [Ordered]@{
 
-        RoleAssignmentsRemoved = 0
-        PermissionRemoved      = $false
-        AppRegistrationDeleted = $false
-        AppRegistrationPurged  = $false
-        CustomRoleDeleted      = $false
+        RoleAssignmentsRemoved   = 0
+        PermissionRemoved        = $false
+        AppRegistrationDeleted   = $false
+        AppRegistrationPurged    = $false
+        CustomRoleDeleted        = $false
+        LocalCertificatesRemoved = 0
 
     }
 
     $UseManagedIdentity = $PSCmdlet.ParameterSetName -eq 'ManagedIdentity'
+    $CertSubject = 'CN=CertKit App Proxy Agent'
+    $AppThumbprints = @()
+
+    # Deleting certificates from the local computer's store requires Windows and an elevated session. Check before signing in
+    If ($RemoveLocalCertificates) {
+
+        If ($PSVersionTable.PSEdition -eq 'Core' -and -not $IsWindows) {
+
+            Throw '-RemoveLocalCertificates requires Windows. Run this script on the server running the CertKit agent. No changes were made.'
+
+        }
+
+        $Principal = [Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()
+
+        If (-not $Principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
+
+            Throw '-RemoveLocalCertificates requires an elevated PowerShell session. Run this script as administrator on the server running the CertKit agent. No changes were made.'
+
+        }
+
+    }
 
     # Connect to Microsoft Graph
     Write-Verbose 'Connecting to Microsoft Graph...'
@@ -234,6 +268,16 @@ Try {
 
             $Sp = (Invoke-MgGraphRequest -Method GET -Uri "$GraphUri/servicePrincipals?`$filter=appId eq '$($App.appId)'" -ErrorAction Stop).value | Select-Object -First 1
             Write-Verbose "Found app registration '$DisplayName' ($($App.appId))."
+
+            # Record the thumbprints of the app registration's certificates before it's deleted, to find them in the local store
+            # The certificate data (key) is only returned when keyCredentials is selected on a single application
+            If ($RemoveLocalCertificates) {
+
+                $AppKeys = @((Invoke-MgGraphRequest -Method GET -Uri "$GraphUri/applications/$($App.id)?`$select=keyCredentials" -ErrorAction Stop).keyCredentials | Where-Object { $_ -and $_.key })
+                $AppThumbprints = @($AppKeys | ForEach-Object { [System.Security.Cryptography.X509Certificates.X509Certificate2]::new([Convert]::FromBase64String($_.key)).Thumbprint })
+                Write-Verbose "The app registration has $($AppThumbprints.Count) certificate(s)."
+
+            }
 
         }
 
@@ -363,7 +407,7 @@ Try {
 
     }
 
-    # Delete the app registration, which also removes its service principal, permission grant, and client secrets
+    # Delete the app registration, which also removes its service principal, permission grant, certificates, and client secrets
     If ($App -and $PSCmdlet.ShouldProcess($DisplayName, 'Delete app registration')) {
 
         Invoke-MgGraphRequest -Method DELETE -Uri "$GraphUri/applications/$($App.id)" -ErrorAction Stop
@@ -377,6 +421,58 @@ Try {
             Invoke-MgGraphRequest -Method DELETE -Uri "$GraphUri/directory/deletedItems/$($App.id)" -ErrorAction Stop
             $Result.AppRegistrationPurged = $true
             Write-Verbose "Permanently deleted app registration '$DisplayName' from the recycle bin."
+
+        }
+
+    }
+
+    # Delete the app registration's certificates and private keys from the local computer's store
+    If ($RemoveLocalCertificates) {
+
+        $LocalCerts = @(Get-ChildItem -Path 'Cert:\LocalMachine\My' | Where-Object { $_.Subject -eq $CertSubject -and $_.Issuer -eq $_.Subject })
+
+        If (-not $App) {
+
+            If ($LocalCerts.Count -gt 0) {
+
+                Write-Warning "The app registration wasn't found, so its certificates can't be identified in the local store. $($LocalCerts.Count) '$CertSubject' certificate(s) remain in Cert:\LocalMachine\My. Delete them manually if they're no longer used."
+
+            }
+
+        }
+
+        # Only after the app registration is deleted, so a declined prompt or failure never breaks a working certificate. With -WhatIf, preview the deletions
+        ElseIf ($Result.AppRegistrationDeleted -or $WhatIfPreference) {
+
+            ForEach ($LocalCert in @($LocalCerts | Where-Object { $_.Thumbprint -in $AppThumbprints })) {
+
+                If ($PSCmdlet.ShouldProcess("Cert:\LocalMachine\My\$($LocalCert.Thumbprint)", "Delete certificate and private key, expiring $($LocalCert.NotAfter.ToString('d'))")) {
+
+                    Try {
+
+                        Remove-Item -Path "Cert:\LocalMachine\My\$($LocalCert.Thumbprint)" -DeleteKey -Confirm:$false -WhatIf:$false -ErrorAction Stop
+                        $Result.LocalCertificatesRemoved++
+                        Write-Verbose "Deleted local certificate $($LocalCert.Thumbprint)."
+
+                    }
+
+                    Catch {
+
+                        Write-Warning "Couldn't delete local certificate $($LocalCert.Thumbprint): $($_.Exception.Message)"
+
+                    }
+
+                }
+
+            }
+
+            $OtherLocal = @($LocalCerts | Where-Object { $_.Thumbprint -notin $AppThumbprints }).Count
+
+            If ($OtherLocal -gt 0) {
+
+                Write-Information "$OtherLocal other '$CertSubject' certificate(s) in Cert:\LocalMachine\My weren't on this app registration, so they weren't deleted." -InformationAction Continue
+
+            }
 
         }
 
@@ -439,14 +535,15 @@ Try {
     # Output a summary
     [PSCustomObject]@{
 
-        TenantName             = $TenantName
-        TenantId               = $TenantId
-        Identity               = $DisplayName
-        RoleAssignmentsRemoved = $Result.RoleAssignmentsRemoved
-        PermissionRemoved      = $Result.PermissionRemoved
-        AppRegistrationDeleted = $Result.AppRegistrationDeleted
-        AppRegistrationPurged  = $Result.AppRegistrationPurged
-        CustomRoleDeleted      = $Result.CustomRoleDeleted
+        TenantName               = $TenantName
+        TenantId                 = $TenantId
+        Identity                 = $DisplayName
+        RoleAssignmentsRemoved   = $Result.RoleAssignmentsRemoved
+        PermissionRemoved        = $Result.PermissionRemoved
+        AppRegistrationDeleted   = $Result.AppRegistrationDeleted
+        AppRegistrationPurged    = $Result.AppRegistrationPurged
+        CustomRoleDeleted        = $Result.CustomRoleDeleted
+        LocalCertificatesRemoved = $Result.LocalCertificatesRemoved
 
     }
 
