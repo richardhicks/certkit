@@ -1,6 +1,6 @@
 <#PSScriptInfo
 
-.VERSION 2.0
+.VERSION 2.0.1
 
 .GUID a9e0f308-5a4c-4ee6-a6f9-452dc867ee72
 
@@ -135,7 +135,7 @@
     https://directaccess.richardhicks.com/
 
 .NOTES
-    Version:        2.0
+    Version:        2.0.1
     Creation Date:  November 14, 2026
     Last Updated:   December 1, 2026
     Author:         Richard Hicks
@@ -148,7 +148,7 @@
     - The Microsoft.Graph.Authentication PowerShell module.
     - An account with at least the Privileged Role Administrator role.
     - For certificate authentication, run the script elevated on the Windows server running the CertKit agent.
-    - For managed identity authentication, the Microsoft.Graph.Authentication module must also be installed for all users on the server running the CertKit agent, since the agent runs as Local System.
+    - For certificate and managed identity authentication, the Microsoft.Graph.Authentication module must also be installed for all users on the server running the CertKit agent, since the agent runs as Local System and signs in with Connect-MgGraph. With certificate authentication, the script warns when it isn't.
 
     Version 2.0 makes certificate authentication the default. Scripts that relied on client secret authentication by default must now add -UseClientSecret. The maximum client secret lifetime is now 12 months.
 
@@ -367,6 +367,15 @@ Try {
         }
 
         Write-Information "Certificate authentication: the certificate will be created on this computer ($env:COMPUTERNAME). Run this script on the server running the CertKit agent." -InformationAction Continue
+
+        # The CertKit agent runs as Local System and signs in with Connect-MgGraph, so it can only load the module from an all-users location
+        $AllUsersModule = Get-Module -Name Microsoft.Graph.Authentication -ListAvailable | Where-Object { $_.ModuleBase -like "$env:ProgramFiles\*" -and $_.Version -ge [version]'2.0.0' }
+
+        If (-not $AllUsersModule) {
+
+            Write-Warning 'The Microsoft.Graph.Authentication module (2.0.0 or later) is not installed for all users on this computer. The CertKit agent runs as Local System and needs it to sign in with the certificate. Install it with: Install-Module -Name Microsoft.Graph.Authentication -Scope AllUsers'
+
+        }
 
     }
 

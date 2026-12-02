@@ -4,6 +4,16 @@ All notable changes to `New-CertKitAppProxyIdentity.ps1` and its companion scrip
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [2.0.1] - December 1, 2026
+
+### Added
+
+- With certificate authentication, a warning when the `Microsoft.Graph.Authentication` module (2.0.0 or later) isn't installed for all users on the agent server. The CertKit agent runs as Local System and signs in with `Connect-MgGraph`, as it does for managed identity authentication, so it needs the module in an all-users location.
+
+### Changed
+
+- The help text now states that certificate authentication, like managed identity authentication, requires the `Microsoft.Graph.Authentication` module to be installed for all users on the CertKit agent server.
+
 ## [2.0] - December 1, 2026
 
 ### Breaking Changes

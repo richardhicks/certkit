@@ -160,13 +160,13 @@ The scripts require the `Microsoft.Graph.Authentication` module, version 2.0.0 o
 Install-Module -Name Microsoft.Graph.Authentication -Scope CurrentUser
 ```
 
-For certificate authentication, install the module on the server running the CertKit agent, where the script must run.
-
-For managed identity authentication, the module must also be installed for all users on the server running the CertKit agent, because the agent runs as Local System:
+For certificate and managed identity authentication, the module must also be installed for all users on the server running the CertKit agent. The agent runs as Local System and signs in with `Connect-MgGraph`, so it can't load a module installed for a single user:
 
 ```powershell
 Install-Module -Name Microsoft.Graph.Authentication -Scope AllUsers
 ```
+
+With certificate authentication, the script runs on the agent server and shows a warning when the module isn't installed for all users.
 
 ## Usage
 
@@ -427,7 +427,8 @@ Each run is recorded in a transcript in `$env:ProgramData\RMHCI\PowerShell`, nam
 - Microsoft Entra ID P2 or Microsoft Entra ID Governance when `-UsePim` is used.
 - An account with at least the Privileged Role Administrator role in the target tenant.
 - For certificate authentication, and for `Remove-CertKitAppProxyIdentity.ps1 -RemoveLocalCertificates`, an elevated session on the Windows server running the CertKit agent. A TPM is recommended, and is required when `-RequireTpm` is used.
-- For managed identity authentication, an existing user-assigned or system-assigned managed identity attached to the server running the CertKit agent, and the `Microsoft.Graph.Authentication` module installed for all users on that server.
+- For certificate and managed identity authentication, the `Microsoft.Graph.Authentication` module installed for all users on the server running the CertKit agent.
+- For managed identity authentication, an existing user-assigned or system-assigned managed identity attached to the server running the CertKit agent.
 
 ## Author
 
